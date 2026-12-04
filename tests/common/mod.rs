@@ -55,6 +55,18 @@ impl Authenticatable for Team {
 
 impl HasApiTokens for Team {}
 
+/// The application's view of `personal_access_tokens`, with the columns it adds to Sanctum's, as a
+/// custom token model (`Sanctum::usePersonalAccessTokenModel`) has them in Laravel.
+#[model(table = "personal_access_tokens")]
+pub struct DeviceToken {
+    pub id: i64,
+    pub name: String,
+    pub device_name: Option<String>,
+    pub platform: String,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
 /// `GET /api/user` and friends: the authenticated user's email, like the PHP tests' routes.
 pub async fn email(request: Request) -> laravel::Result<String> {
     let user: Option<User> = request.user().await?;

@@ -65,6 +65,44 @@ impl PersonalAccessToken {
         decode_abilities(self.abilities.as_deref())
     }
 
+    /// Loads this token's row as `T`, a model of the application's over the
+    /// `personal_access_tokens` table, to read and update the columns the application added to
+    /// Sanctum's, as a custom token model (`Sanctum::usePersonalAccessTokenModel`) does:
+    ///
+    /// ```ignore
+    /// #[model(table = "personal_access_tokens")]
+    /// pub struct DeviceToken {
+    ///     pub id: i64,
+    ///     pub platform: String,
+    ///     pub created_at: Option<Timestamp>,
+    ///     pub updated_at: Option<Timestamp>,
+    /// }
+    ///
+    /// let mut device = token.find_as::<DeviceToken>().await?.expect("the token exists");
+    /// device.update().platform("android").await?;
+    /// ```
+    ///
+    /// Returns `None` when the token was deleted.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `T` is a model of another table, or when the database query fails.
+    pub async fn find_as<T: Model<Key = i64>>(&self) -> laravel::Result<Option<T>> {
+        if T::META.table != Self::META.table {
+            return Err(laravel::abort_with(
+                500,
+                format!(
+                    "`{}` is a model of the `{}` table, not of `{}`",
+                    T::META.name,
+                    T::META.table,
+                    Self::META.table
+                ),
+            ));
+        }
+
+        laravel::model::__query::<T>().find(self.id).await
+    }
+
     /// Loads the tokenable model this token belongs to.
     ///
     /// Returns `None` when the token belongs to another model type, or when the tokenable row no

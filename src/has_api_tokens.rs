@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use laravel::db::Builder;
+use laravel::db::{Builder, Values};
 use laravel::model::Model;
 use laravel::time::Timestamp;
 use serde::Serialize;
@@ -63,6 +63,7 @@ pub trait HasApiTokens: Model<Key = i64> {
             name: name.into(),
             abilities: vec!["*".to_owned()],
             expires_at: None,
+            attributes: None,
         }
     }
 
@@ -121,6 +122,7 @@ pub struct PendingToken<'a, M: HasApiTokens> {
     name: String,
     abilities: Vec<String>,
     expires_at: Option<Timestamp>,
+    attributes: Option<Values>,
 }
 
 impl<M: HasApiTokens> PendingToken<'_, M> {
@@ -139,24 +141,49 @@ impl<M: HasApiTokens> PendingToken<'_, M> {
         self.expires_at = expires_at.into();
         self
     }
+
+    /// Stores `attributes` in columns that the application added to `personal_access_tokens`, in
+    /// the same insert, as a custom token model (`Sanctum::usePersonalAccessTokenModel`) receives
+    /// them. Sanctum's own columns keep the values Sanctum gives them.
+    ///
+    /// ```ignore
+    /// use laravel::db::values;
+    ///
+    /// let token = user
+    ///     .create_token("phone")
+    ///     .attributes(values! { device_name: "Taylor's iPhone", platform: "ios" })
+    ///     .await?;
+    /// ```
+    ///
+    /// Read and update those columns with a model of the application's over the same table, through
+    /// [`PersonalAccessToken::find_as`].
+    pub fn attributes(mut self, attributes: Values) -> Self {
+        self.attributes = Some(attributes);
+        self
+    }
 }
 
 impl<'a, M: HasApiTokens> IntoFuture for PendingToken<'a, M> {
     type Output = laravel::Result<NewAccessToken>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
 
-    fn into_future(self) -> Self::IntoFuture {
+    fn into_future(mut self) -> Self::IntoFuture {
         Box::pin(async move {
             let plain_text_token = self.model.generate_token_string();
 
-            let token = PersonalAccessToken::create()
-                .tokenable_type(M::META.morph)
-                .tokenable_id(key(self.model))
-                .name(self.name)
-                .token(hash(&plain_text_token))
-                .abilities(Some(encode_abilities(&self.abilities)))
-                .expires_at(self.expires_at)
-                .await?;
+            let token = match self.attributes.take() {
+                None => {
+                    PersonalAccessToken::create()
+                        .tokenable_type(M::META.morph)
+                        .tokenable_id(key(self.model))
+                        .name(self.name)
+                        .token(hash(&plain_text_token))
+                        .abilities(Some(encode_abilities(&self.abilities)))
+                        .expires_at(self.expires_at)
+                        .await?
+                }
+                Some(attributes) => insert_with_attributes(&self, attributes, hash(&plain_text_token)).await?,
+            };
 
             let plain_text_token = format!("{}|{plain_text_token}", token.id);
 
@@ -166,6 +193,34 @@ impl<'a, M: HasApiTokens> IntoFuture for PendingToken<'a, M> {
             })
         })
     }
+}
+
+/// Inserts a token with the application's extra columns, which the model's create builder doesn't
+/// know, and loads it.
+async fn insert_with_attributes<M: HasApiTokens>(
+    pending: &PendingToken<'_, M>,
+    attributes: Values,
+    token: String,
+) -> laravel::Result<PersonalAccessToken> {
+    let now = laravel::now().timestamp();
+    let values = attributes
+        .set("tokenable_type", M::META.morph)
+        .set("tokenable_id", key(pending.model))
+        .set("name", pending.name.as_str())
+        .set("token", token)
+        .set("abilities", encode_abilities(&pending.abilities))
+        .set("expires_at", pending.expires_at)
+        .set("created_at", now)
+        .set("updated_at", now);
+
+    let id = laravel::db::table(PersonalAccessToken::META.table)
+        .insert_get_id(values, "id")
+        .await?;
+
+    PersonalAccessToken::query()
+        .find(id)
+        .await?
+        .ok_or_else(|| laravel::abort_with(500, format!("the new personal access token {id} wasn't found")))
 }
 
 /// A newly created token, with the plain-text token to give the client. The plain-text token is

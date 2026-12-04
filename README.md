@@ -10,6 +10,7 @@
 - [API token authentication](#api-token-authentication)
     - [Issuing API tokens](#issuing-api-tokens)
     - [Token abilities](#token-abilities)
+    - [Extra token columns](#extra-token-columns)
     - [Protecting routes](#protecting-routes)
     - [Optional authentication](#optional-authentication)
     - [Revoking tokens](#revoking-tokens)
@@ -179,6 +180,40 @@ A missing ability is a `403` (`MissingAbility`, "Invalid ability provided."), an
 #### First-party UI initiated requests
 
 For requests from your first-party SPA authenticated by the session, `token_can` always returns `true`: the user's current token is a `TransientToken`. You may still authorize such requests with [policies](https://github.com/laravel/rust-framework/blob/0.x/docs/authorization.md).
+
+### Extra token columns
+
+In Laravel, an application that adds columns to `personal_access_tokens` (a device name, a platform) extends Sanctum's model and registers it with `Sanctum::usePersonalAccessTokenModel`. Rust models are fixed types, so `PersonalAccessToken` stays Sanctum's model; store the extra columns when creating the token with `attributes`, in the same insert:
+
+```rust
+use laravel::db::values;
+
+let token = user
+    .create_token("phone")
+    .attributes(values! { device_name: "Taylor's iPhone", platform: "ios" })
+    .await?;
+```
+
+Sanctum's own columns (`token`, `tokenable_type`, `tokenable_id`, `name`, `abilities`, `expires_at` and the timestamps) keep the values Sanctum gives them, whatever `attributes` holds.
+
+To read and update the extra columns with types, define a model of your own over the same table, with the columns you need, and load a token's row as that model with `find_as`:
+
+```rust
+#[model(table = "personal_access_tokens")]
+pub struct DeviceToken {
+    pub id: i64,
+    pub device_name: Option<String>,
+    pub platform: String,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+if let Some(token) = user.current_access_token().and_then(|token| token.personal().cloned())
+    && let Some(mut device) = token.find_as::<DeviceToken>().await?
+{
+    device.update().platform("android").await?;
+}
+```
 
 ### Protecting routes
 
@@ -396,7 +431,7 @@ Run this crate's own tests with `cargo test` (SQLite, in memory).
 - **`AuthenticateSession`** isn't a separate middleware: Laravel Rust's session guard already logs out sessions whose password hash changed, on every request.
 - **`EnsureFrontendRequestsAreStateful`** runs Sanctum's middleware one by one, each only for frontend requests, instead of a nested pipeline. The `sanctum.middleware` option takes middleware values (`encrypt_cookies`, `validate_csrf_token`), not class names.
 - **`Sanctum::acting_as`** is async, applies to the `sanctum` guard only (no `$guard` argument), and returns the user.
-- **`Sanctum::usePersonalAccessTokenModel`** isn't available: Rust models are fixed types, so the token model can't be swapped at runtime.
+- **`Sanctum::usePersonalAccessTokenModel`** isn't available: Rust models are fixed types, so the token model can't be swapped at runtime. Store extra columns with `create_token(..).attributes(..)` and read or update them through a model of your own with `PersonalAccessToken::find_as` (see [Extra token columns](#extra-token-columns)).
 - **`last_used_at`** updates don't preserve the connection's "modified records" state, which Laravel Rust doesn't have.
 - **`sanctum:prune-expired`** shows a spinner per step instead of Laravel's task lines; its messages are the same.
 - **Bearer tokens** come from the framework's `bearer_token()`, which also accepts a lowercase `bearer` scheme.
