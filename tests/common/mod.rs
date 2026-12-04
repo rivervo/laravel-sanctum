@@ -13,6 +13,8 @@ use laravel_sanctum::{
 };
 use serde_json::json;
 
+laravel::db::migrations!(pub(crate) fn test_migrations = "tests/database/migrations");
+
 #[model]
 #[derive(Authenticatable)]
 pub struct User {
@@ -211,7 +213,7 @@ pub fn configure_with(provider: SanctumServiceProvider) -> ApplicationBuilder {
                 );
             });
         })
-        .with_migrations(laravel::db::migrations!("tests/database/migrations"))
+        .with_migrations(test_migrations())
         .refresh_database()
 }
 

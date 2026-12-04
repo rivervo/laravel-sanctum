@@ -15,6 +15,8 @@ use crate::http::{EnsureFrontendRequestsAreStateful, csrf_cookie};
 use crate::personal_access_token::PersonalAccessToken;
 use crate::sanctum::ActingAs;
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 /// Registers a [`Guard`] for one tokenable model.
 type RegisterGuard = fn(&mut Registrar);
 
@@ -122,7 +124,7 @@ impl ServiceProvider for SanctumServiceProvider {
         }
 
         if self.registers_migrations {
-            app.migrations().add(laravel::db::migrations!("database/migrations"));
+            app.migrations().add(migrations());
         }
 
         app.discover(env!("CARGO_CRATE_NAME"));
