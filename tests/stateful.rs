@@ -71,7 +71,7 @@ async fn frontend_requests_are_protected_from_request_forgery(app: Application) 
         .header("sec-fetch-site", "cross-site")
         .with_cookies_from(&login)
         .await
-        .assert_status(419);
+        .assert_status(403);
 
     // With the token from the `XSRF-TOKEN` cookie, as an SPA's HTTP client sends it...
     let csrf = app.get("/sanctum/csrf-cookie").with_cookies_from(&login).await;
