@@ -315,6 +315,8 @@ Application::configure()
 
 Requests whose `Referer` (or `Origin`) is a stateful domain then run `EncryptCookies`, `StartSession`, and `PreventRequestForgery`, as `web` routes do, and the `sanctum` guard authenticates them by the session. Every request's session cookie is made `HttpOnly` and `SameSite=Lax`. To use differently configured middleware (Sanctum's `sanctum.middleware` option), pass them to `.encrypt_cookies(..)` and `.validate_csrf_token(..)`.
 
+A stateful request with a missing or mismatched CSRF token gets `403 Forbidden` with an `X-CSRF-Error: token-mismatch` header (Laravel Rust's `TokenMismatch`), not PHP Laravel's `419`. An SPA that refreshes its token on an expired session should check that header rather than the status `419`.
+
 ### CORS and cookies
 
 Allow your SPA's origin in `src/config/cors.rs` with `credentials: true`, and configure your HTTP client to send credentials (Axios: `axios.defaults.withCredentials = true; axios.defaults.withXSRFToken = true;`). If your SPA is on a subdomain, set `SESSION_DOMAIN=.example.com`.
@@ -434,6 +436,7 @@ Run this crate's own tests with `cargo test` (SQLite, in memory).
 - **`Sanctum::usePersonalAccessTokenModel`** isn't available: Rust models are fixed types, so the token model can't be swapped at runtime. Store extra columns with `create_token(..).attributes(..)` and read or update them through a model of your own with `PersonalAccessToken::find_as` (see [Extra token columns](#extra-token-columns)).
 - **`last_used_at`** updates don't preserve the connection's "modified records" state, which Laravel Rust doesn't have.
 - **`sanctum:prune-expired`** shows a spinner per step instead of Laravel's task lines; its messages are the same.
+- **CSRF token mismatches** on stateful requests are `403` with `X-CSRF-Error: token-mismatch`, as everywhere in Laravel Rust 0.3, instead of `419`.
 - **Bearer tokens** come from the framework's `bearer_token()`, which also accepts a lowercase `bearer` scheme.
 
 ## License
