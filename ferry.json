@@ -1,0 +1,10 @@
+{
+  "ports": "laravel/sanctum",
+  "parity": "partial",
+  "missing": [
+    "UUID / ULID primary keys on tokenable models",
+    "Custom personal access token model (Sanctum::usePersonalAccessTokenModel)",
+    "Guards other than web in the sanctum.guard setting",
+    "Guard argument in Sanctum::actingAs"
+  ]
+}
