@@ -78,64 +78,8 @@ impl<U> fmt::Debug for Guard<U> {
 impl<U: HasApiTokens + Authenticatable> RequestGuard for Guard<U> {
     type User = U;
 
-    async fn user(&self, request: &Request) -> laravel::Result<Option<U>> {
-        let acting = laravel::resolve::<ActingAs>().await?;
-        if let Some((user, token)) = acting.user::<U>() {
-            user.with_access_token(token);
-            return Ok(Some(user));
-        }
-
-        let config = config::current();
-
-        for guard in &config.guard {
-            check_guard(guard)?;
-
-            // Without a session, the session guard has no user...
-            if request.extension::<Session>().is_none() {
-                continue;
-            }
-
-            if let Some(user) = request.user::<U>().await? {
-                user.with_access_token(TransientToken);
-                return Ok(Some(user));
-            }
-        }
-
-        let callbacks = laravel::resolve::<Callbacks>().await?;
-
-        let Some(token) = token_from_request(request, &callbacks) else {
-            return Ok(None);
-        };
-
-        let Some(mut access_token) = PersonalAccessToken::find_token(&token).await? else {
-            return Ok(None);
-        };
-
-        let tokenable = access_token.tokenable::<U>().await?;
-
-        if !is_valid_access_token(&access_token, tokenable.is_some(), &config, &callbacks) {
-            return Ok(None);
-        }
-        let Some(tokenable) = tokenable else {
-            return Ok(None);
-        };
-
-        TokenAuthenticated {
-            token: access_token.clone(),
-        }
-        .dispatch()
-        .await?;
-
-        if config.last_used_at {
-            access_token
-                .update()
-                .last_used_at(Some(laravel::now().timestamp()))
-                .await?;
-        }
-
-        tokenable.with_access_token(access_token);
-
-        Ok(Some(tokenable))
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<U>> {
+        user(request).await
     }
 }
 
@@ -228,7 +172,63 @@ fn is_valid_access_token(
 /// Fails when the application didn't register [`SanctumServiceProvider`](crate::SanctumServiceProvider),
 /// or when a database query fails.
 pub async fn user<U: HasApiTokens + Authenticatable>(request: &Request) -> laravel::Result<Option<U>> {
-    Guard::<U>::new().user(request).await
+    let acting = laravel::resolve::<ActingAs>().await?;
+    if let Some((user, token)) = acting.user::<U>() {
+        user.with_access_token(token);
+        return Ok(Some(user));
+    }
+
+    let config = config::current();
+
+    for guard in &config.guard {
+        check_guard(guard)?;
+
+        // Without a session, the session guard has no user...
+        if request.extension::<Session>().is_none() {
+            continue;
+        }
+
+        if let Some(user) = request.user::<U>().await? {
+            user.with_access_token(TransientToken);
+            return Ok(Some(user));
+        }
+    }
+
+    let callbacks = laravel::resolve::<Callbacks>().await?;
+
+    let Some(token) = token_from_request(request, &callbacks) else {
+        return Ok(None);
+    };
+
+    let Some(mut access_token) = PersonalAccessToken::find_token(&token).await? else {
+        return Ok(None);
+    };
+
+    let tokenable = access_token.tokenable::<U>().await?;
+
+    if !is_valid_access_token(&access_token, tokenable.is_some(), &config, &callbacks) {
+        return Ok(None);
+    }
+    let Some(tokenable) = tokenable else {
+        return Ok(None);
+    };
+
+    TokenAuthenticated {
+        token: access_token.clone(),
+    }
+    .dispatch()
+    .await?;
+
+    if config.last_used_at {
+        access_token
+            .update()
+            .last_used_at(Some(laravel::now().timestamp()))
+            .await?;
+    }
+
+    tokenable.with_access_token(access_token);
+
+    Ok(Some(tokenable))
 }
 
 /// The middleware that lets through only requests that the `sanctum` guard authenticates as a
@@ -237,7 +237,6 @@ pub async fn user<U: HasApiTokens + Authenticatable>(request: &Request) -> larav
 /// ```ignore
 /// route.get("/user", user::show).middleware(laravel_sanctum::authenticate::<User>());
 /// ```
-#[must_use]
 pub fn authenticate<U: HasApiTokens + Authenticatable>() -> AuthenticateVia<Guard<U>> {
     Authenticate::via::<Guard<U>>()
 }
