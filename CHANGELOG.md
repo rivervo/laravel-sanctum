@@ -2,6 +2,14 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.4.1 — 2026-12-17
+
+### Documentation
+
+- `authenticate::<User>()` works with laravel-rust 0.4's `.optional()` and `.or_session()`; the README no longer says optional authentication needs `laravel_sanctum::user`. New README sections "Optional authentication" and "Token or session" show both, and new tests cover them with Sanctum tokens: a public route that sees the user of a valid token, guests and invalid, expired or malformed tokens on it, abilities behind it, and routes that accept a token or a session (including with `SanctumConfig::guard` set to `[]`).
+- Known limitation, from laravel-rust: `.or_session()` needs a session on every request, so on API routes it answers `500` to requests without one (mobile apps, servers), even with a valid token. On API routes use `authenticate::<User>()` alone, which already accepts the SPA's session.
+- No code changes.
+
 ## 0.4.0 — 2026-12-17
 
 ### Changed

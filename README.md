@@ -13,6 +13,7 @@
     - [Extra token columns](#extra-token-columns)
     - [Protecting routes](#protecting-routes)
     - [Optional authentication](#optional-authentication)
+    - [Token or session](#token-or-session)
     - [Revoking tokens](#revoking-tokens)
     - [Token expiration](#token-expiration)
 - [SPA authentication](#spa-authentication)
@@ -232,21 +233,40 @@ route.middleware(authenticate::<User>()).group(|route| {
 
 ### Optional authentication
 
-A public route may still want to know who is asking, as `$request->user('sanctum')` tells a route without `auth:sanctum` in Laravel. Call `laravel_sanctum::user::<User>(&request)`, which runs the `sanctum` guard and returns `None` for a guest instead of rejecting the request:
+A public route may still want to know who is asking, as `$request->user('sanctum')` tells a route without `auth:sanctum` in Laravel. Chain laravel-rust's `.optional()`: a valid token (or the SPA session) authenticates the request, and anyone else gets through as a guest:
 
 ```rust
 use laravel::http::Request;
+use laravel_sanctum::authenticate;
 
-route.get("/posts", async |request: Request| -> laravel::Result<Json<Vec<Post>>> {
-    let user = laravel_sanctum::user::<User>(&request).await?;
+route
+    .get("/posts", async |request: Request| -> laravel::Result<Json<Vec<Post>>> {
+        let user: Option<User> = request.user().await?;
 
-    Ok(Json(posts::visible_to(user.as_ref()).await?))
+        Ok(Json(posts::visible_to(user.as_ref()).await?))
+    })
+    .middleware(authenticate::<User>().optional());
+```
+
+The guard runs exactly as without `.optional()`: expiration, `authenticate_access_tokens_using`, the `TokenAuthenticated` event and `last_used_at`. `request.user()` and `Auth<User>` see the user, and `user.current_access_token()` is the token that authenticated the request. An invalid, expired, revoked or malformed token is a guest, not a `401`. Ability middleware after it still needs a token: `CheckAbilities` / `CheckForAnyAbility` answer `401` to a guest and `403` to a token without the ability.
+
+Where you can't add middleware, `laravel_sanctum::user::<User>(&request)` runs the same guard from a handler and returns `None` for a guest. It doesn't set the request's user, and each call runs the guard again, so call it once per request. `Guard::<User>::new()` is public too, for code that takes a `RequestGuard`.
+
+### Token or session
+
+On API routes `authenticate::<User>()` alone already accepts either a token or the SPA's session cookie (see [SPA authentication](#spa-authentication)), as long as `SanctumConfig::guard` is `["web"]` (the default). On `web` routes, which always have a session, `.or_session()` makes the same explicit, and is what lets the session in when `guard` is `[]` (tokens only):
+
+```rust
+use laravel_sanctum::authenticate;
+
+routing.web(|route| {
+    route.get("/account", account).middleware(authenticate::<User>().or_session());
 });
 ```
 
-It checks the session and the token exactly as `authenticate::<User>()` does, including expiration, `authenticate_access_tokens_using`, the `TokenAuthenticated` event and `last_used_at`, and sets the user's `current_access_token()`. An expired, revoked or malformed token is a guest. Each call runs the guard again, so call it once per request. `Guard::<User>::new()` is public too, for code that takes a `RequestGuard`.
+A token wins when both are present; with neither, the route answers as `Authenticate` does (`401`, or a redirect to the login page), unless `.optional()` is chained too.
 
-`request.user()` and `Auth<User>` don't see this user, since the framework has no optional request guard middleware yet ([laravel/rust-framework#463](https://github.com/laravel/rust-framework/issues/463)); pass the user on from the handler.
+Don't chain `.or_session()` on API routes: laravel-rust's `.or_session()` needs a session on every request, and API requests from outside the SPA (mobile apps, servers) have none, so they get a `500` even with a valid token. Use `authenticate::<User>()` there.
 
 ### Revoking tokens
 
