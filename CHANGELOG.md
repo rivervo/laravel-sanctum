@@ -2,9 +2,13 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.4.0 — 2026-12-17
 
-- Requires laravel-rust 0.4, whose `RequestGuard::user` takes `&mut Request`. Applications on laravel-rust 0.3 keep using the previous release.
+### Changed
+
+- Requires laravel-rust 0.4 (`laravel-rust = "0.4"`). Applications on laravel-rust 0.3 keep using 0.3.x. Thanks @MElkmeshi, #5.
+- `Guard`'s `RequestGuard::user` takes `&mut Request`, as the trait does in laravel-rust 0.4. Code that calls `Guard::<User>::new().user(&request)` directly passes `&mut request`; `laravel_sanctum::user::<User>(&request)` is unchanged.
+- Remember me: stateful (SPA) requests authenticate through Laravel's session guard, which in laravel-rust 0.4 writes the cookie's expiry into the encrypted remember cookie and rejects expired ones. Remember cookies issued before the upgrade have no expiry, so SPA users who chose "remember me" sign in again once their session expires; API tokens are not affected. See the [laravel-rust upgrade guide](https://github.com/laravel/rust-framework/blob/v0.4.0/docs/upgrade.md).
 
 ## 0.3.0 — 2026-12-09
 
