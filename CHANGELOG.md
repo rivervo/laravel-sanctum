@@ -2,6 +2,18 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Custom token models, as `Sanctum::usePersonalAccessTokenModel`: an application declares its own model over its token table, implements the new `AccessTokenModel` trait for it and names it in `HasApiTokens::Token`. The model chooses its own key type and the tokenable model's (`i64`, `Uuid`, `Ulid`, any key that parses from text), so applications whose users and tokens have UUID keys, as many Laravel apps do, can issue and authenticate tokens. `create_token` gives new rows a key of the model's type, the guard only accepts bearer tokens whose ID parses as that type, and `sanctum:prune-expired` prunes the table of every registered guard's token model.
+
+### Changed
+
+- `HasApiTokens` requires `type Token`. Applications on Sanctum's model add `type Token = PersonalAccessToken;` to their `impl HasApiTokens for User {}`.
+- `authenticate_access_tokens_using` is registered per tokenable model, `::<User, _>`, and its callback also receives the model the token belongs to (`None` when it no longer exists): `|token, user, is_valid|`. Rules that depend on the user, such as refusing tokens of deactivated accounts, no longer need a query of their own.
+- `AccessToken`, `NewAccessToken` and `TokenAuthenticated` take the token model as a type parameter, defaulting to `PersonalAccessToken`, so code that names them without one is unchanged.
+
 ## 0.4.1 — 2026-12-17
 
 ### Documentation

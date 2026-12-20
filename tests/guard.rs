@@ -1,6 +1,6 @@
 mod common;
 
-use common::{create_team, create_token, create_user};
+use common::{User, create_team, create_token, create_user};
 use laravel::event;
 use laravel::model::update;
 use laravel::testing::prelude::*;
@@ -193,8 +193,8 @@ async fn authentication_with_token_fails_if_token_has_invalid_format(app: Applic
 
 #[laravel::test]
 async fn authentication_fails_if_callback_returns_false() -> laravel::Result<()> {
-    let app = common::configure_with(common::provider().authenticate_access_tokens_using(
-        |token: &PersonalAccessToken, is_valid| {
+    let app = common::configure_with(common::provider().authenticate_access_tokens_using::<User, _>(
+        |token: &PersonalAccessToken, _user, is_valid| {
             assert_eq!(token.name, "Test");
             assert!(is_valid);
             false

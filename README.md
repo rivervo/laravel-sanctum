@@ -32,13 +32,17 @@ Add the crate to your application:
 cargo add laravel-sanctum
 ```
 
-Implement `HasApiTokens` for your user model (it needs an integer key):
+Implement `HasApiTokens` for your user model, naming the model of its tokens. Sanctum's `PersonalAccessToken` has integer keys, as Sanctum's migration creates them:
 
 ```rust
-use laravel_sanctum::HasApiTokens;
+use laravel_sanctum::{HasApiTokens, PersonalAccessToken};
 
-impl HasApiTokens for User {}
+impl HasApiTokens for User {
+    type Token = PersonalAccessToken;
+}
 ```
+
+A user model with another key type, such as a UUID, brings its own token model (see [Custom token models](#custom-token-models)).
 
 Register the service provider in `src/app.rs`, naming the model the `sanctum` guard authenticates. This one line is Sanctum's zero-config guard registration: Laravel Rust packages can't add guards to `with_auth`, but the `sanctum` guard is a request guard, which is a service the provider registers for you. Keep the session guard your application already registers; Sanctum uses it for SPA requests.
 
@@ -182,9 +186,54 @@ A missing ability is a `403` (`MissingAbility`, "Invalid ability provided."), an
 
 For requests from your first-party SPA authenticated by the session, `token_can` always returns `true`: the user's current token is a `TransientToken`. You may still authorize such requests with [policies](https://github.com/laravel/rust-framework/blob/0.x/docs/authorization.md).
 
+### Custom token models
+
+In Laravel, an application whose tokens have UUID keys or extra columns extends Sanctum's model and registers it with `Sanctum::usePersonalAccessTokenModel`. Here the application declares its own model over the token table, implements `AccessTokenModel` for it, and names it in `HasApiTokens`. The model keeps Sanctum's columns and chooses its key type and the tokenable model's key type (any key that parses from text: `i64`, `Uuid`, `Ulid`):
+
+```rust
+use laravel::model::model;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use laravel_sanctum::{AccessTokenModel, HasApiTokens};
+
+#[model(table = "personal_access_tokens")]
+pub struct PersonalAccessToken {
+    pub id: Uuid,
+    pub tokenable_type: String,
+    pub tokenable_id: Uuid,
+    pub name: String,
+    #[serde(skip_serializing)]
+    pub token: String,
+    pub abilities: Option<String>,
+    pub device_name: Option<String>,
+    pub last_used_at: Option<Timestamp>,
+    pub expires_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+impl AccessTokenModel for PersonalAccessToken {
+    type TokenableKey = Uuid;
+
+    fn tokenable_type(&self) -> &str { &self.tokenable_type }
+    fn tokenable_id(&self) -> &Uuid { &self.tokenable_id }
+    fn token_hash(&self) -> &str { &self.token }
+    fn abilities_column(&self) -> Option<&str> { self.abilities.as_deref() }
+    fn expires_at(&self) -> Option<Timestamp> { self.expires_at }
+    fn created_at(&self) -> Option<Timestamp> { self.created_at }
+    fn set_last_used_at(&mut self, at: Timestamp) { self.last_used_at = Some(at); }
+}
+
+impl HasApiTokens for User {
+    type Token = PersonalAccessToken;
+}
+```
+
+`create_token` then gives the new row a key of the model's type (a new UUID v7 for `Uuid`, the database's for an integer), the bearer token's ID must parse as that type, and `current_access_token()` returns `AccessToken<PersonalAccessToken>`, so the extra columns read with their types. `sanctum:prune-expired` prunes the table of every registered guard's token model.
+
 ### Extra token columns
 
-In Laravel, an application that adds columns to `personal_access_tokens` (a device name, a platform) extends Sanctum's model and registers it with `Sanctum::usePersonalAccessTokenModel`. Rust models are fixed types, so `PersonalAccessToken` stays Sanctum's model; store the extra columns when creating the token with `attributes`, in the same insert:
+Store an application's extra columns when creating the token with `attributes`, in the same insert:
 
 ```rust
 use laravel::db::values;
@@ -197,7 +246,7 @@ let token = user
 
 Sanctum's own columns (`token`, `tokenable_type`, `tokenable_id`, `name`, `abilities`, `expires_at` and the timestamps) keep the values Sanctum gives them, whatever `attributes` holds.
 
-To read and update the extra columns with types, define a model of your own over the same table, with the columns you need, and load a token's row as that model with `find_as`:
+Read them through the application's own token model, or, keeping Sanctum's model, define a model of your own over the same table with the columns you need, and load a token's row as that model with `find_as`:
 
 ```rust
 #[model(table = "personal_access_tokens")]
@@ -400,13 +449,15 @@ SanctumServiceProvider::new()
     .guard::<User>()
     // Sanctum::getAccessTokenFromRequestUsing
     .get_access_token_from_request_using(|request| request.header("x-auth-token").map(str::to_owned))
-    // Sanctum::authenticateAccessTokensUsing
-    .authenticate_access_tokens_using(|token, is_valid| is_valid && token.name != "revoked")
+    // Sanctum::authenticateAccessTokensUsing, for the tokens of `User`, which also receives the user
+    .authenticate_access_tokens_using::<User, _>(|token, user, is_valid| {
+        is_valid && token.name != "revoked" && user.is_some_and(User::is_active)
+    })
 ```
 
 ## Events
 
-Each time a personal access token authenticates a request, Sanctum dispatches `laravel_sanctum::events::TokenAuthenticated`, which carries the token:
+Each time a personal access token authenticates a request, Sanctum dispatches `laravel_sanctum::events::TokenAuthenticated<T>`, which carries the token of the user's token model `T` (Sanctum's `PersonalAccessToken` when omitted):
 
 ```rust
 use laravel::event::{Event, listener};
@@ -453,7 +504,8 @@ Run this crate's own tests with `cargo test` (SQLite, in memory).
 - **`AuthenticateSession`** isn't a separate middleware: Laravel Rust's session guard already logs out sessions whose password hash changed, on every request.
 - **`EnsureFrontendRequestsAreStateful`** runs Sanctum's middleware one by one, each only for frontend requests, instead of a nested pipeline. The `sanctum.middleware` option takes middleware values (`encrypt_cookies`, `validate_csrf_token`), not class names.
 - **`Sanctum::acting_as`** is async, applies to the `sanctum` guard only (no `$guard` argument), and returns the user.
-- **`Sanctum::usePersonalAccessTokenModel`** isn't available: Rust models are fixed types, so the token model can't be swapped at runtime. Store extra columns with `create_token(..).attributes(..)` and read or update them through a model of your own with `PersonalAccessToken::find_as` (see [Extra token columns](#extra-token-columns)).
+- **`Sanctum::usePersonalAccessTokenModel`** is chosen per tokenable model at compile time, with `HasApiTokens::Token`, instead of globally at runtime (see [Custom token models](#custom-token-models)).
+- **`Sanctum::authenticateAccessTokensUsing`** is registered per tokenable model and also receives the model the token belongs to.
 - **`last_used_at`** updates don't preserve the connection's "modified records" state, which Laravel Rust doesn't have.
 - **`sanctum:prune-expired`** shows a spinner per step instead of Laravel's task lines; its messages are the same.
 - **CSRF token mismatches** on stateful requests are `403` with `X-CSRF-Error: token-mismatch`, as everywhere in Laravel Rust 0.3, instead of `419`.

@@ -5,9 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::auth::Authenticatable;
 
-use crate::abilities::AccessToken;
-use crate::has_api_tokens::{HasApiTokens, key};
-use crate::personal_access_token::{PersonalAccessToken, encode_abilities};
+use crate::abilities::{AccessToken, ActingToken, ErasedToken};
+use crate::has_api_tokens::HasApiTokens;
 
 /// Sanctum's helpers: the `Sanctum` class.
 #[derive(Debug, Clone, Copy)]
@@ -67,7 +66,7 @@ impl Sanctum {
             abilities: abilities.clone(),
         });
 
-        user.with_access_token(acting_token::<U>(key(user), &abilities));
+        user.with_access_token(ActingToken { abilities });
 
         Ok(user.clone())
     }
@@ -84,42 +83,25 @@ struct Acting {
 
 impl ActingAs {
     /// The user of type `U` that a test acts as, with its token.
-    pub(crate) fn user<U: HasApiTokens>(&self) -> Option<(U, AccessToken)> {
+    pub(crate) fn user<U: HasApiTokens>(&self) -> Option<(U, AccessToken<U::Token>)> {
         let acting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let acting = acting.as_ref()?;
         let user = acting.user.downcast_ref::<U>()?.clone();
-        let token = acting_token::<U>(key(&user), &acting.abilities);
+        let token = AccessToken::Acting(ActingToken {
+            abilities: acting.abilities.clone(),
+        });
 
         Some((user, token))
     }
 
     /// The token of the user a test acts as, whatever its type.
-    pub(crate) fn token(&self) -> Option<AccessToken> {
+    pub(crate) fn token(&self) -> Option<Arc<dyn ErasedToken>> {
         let acting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
 
-        acting.as_ref().map(|acting| acting_token_of("", 0, &acting.abilities))
+        acting.as_ref().map(|acting| {
+            Arc::new(ActingToken {
+                abilities: acting.abilities.clone(),
+            }) as Arc<dyn ErasedToken>
+        })
     }
-}
-
-/// The token of a user that a test acts as: a token that isn't stored, with the given abilities,
-/// as `Sanctum::actingAs` mocks one.
-fn acting_token<U: HasApiTokens>(id: i64, abilities: &[String]) -> AccessToken {
-    acting_token_of(U::META.morph, id, abilities)
-}
-
-fn acting_token_of(tokenable_type: &str, tokenable_id: i64, abilities: &[String]) -> AccessToken {
-    PersonalAccessToken {
-        id: 0,
-        tokenable_type: tokenable_type.to_owned(),
-        tokenable_id,
-        name: String::new(),
-        token: String::new(),
-        abilities: Some(encode_abilities(abilities)),
-        last_used_at: None,
-        expires_at: None,
-        created_at: None,
-        updated_at: None,
-        __connection: Default::default(),
-    }
-    .into()
 }
