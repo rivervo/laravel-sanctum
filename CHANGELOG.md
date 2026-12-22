@@ -4,6 +4,8 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+- Requires laravel-rust 0.5 (`laravel-rust = "0.5"`). The crate uses none of the APIs 0.5 changed, so its code doesn't change. Applications on laravel-rust 0.4 keep using 0.5.x. Applications follow the [laravel-rust upgrade guide](https://github.com/laravel/rust-framework/blob/v0.5.0/docs/upgrade.md).
+
 ## 0.5.0 — 2026-12-22
 
 Thanks @jfatr, #6.
