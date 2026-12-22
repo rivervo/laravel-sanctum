@@ -1,10 +1,29 @@
 //! The `sanctum:prune-expired` command.
 
 use laravel::console::{Console, command};
+use laravel::db::col;
 use laravel::time::{Dates, ToSpan};
 
 use crate::config;
 use crate::personal_access_token::PersonalAccessToken;
+
+/// The tables of the token models of the guards the service provider registered, which
+/// `sanctum:prune-expired` prunes: Sanctum's own table when no guard names another.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TokenTables(pub(crate) Vec<&'static str>);
+
+impl TokenTables {
+    /// The tables to prune, each once.
+    fn to_prune(&self) -> Vec<&'static str> {
+        let mut tables = self.0.clone();
+        if tables.is_empty() {
+            tables.push(<PersonalAccessToken as laravel::model::Model>::META.table);
+        }
+        tables.sort_unstable();
+        tables.dedup();
+        tables
+    }
+}
 
 /// Prune tokens expired for more than specified number of hours
 #[command("sanctum:prune-expired")]
@@ -15,13 +34,18 @@ pub async fn prune_expired(
     console: &mut Console,
 ) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
+    let tables = laravel::resolve::<TokenTables>().await?.to_prune();
 
     console
         .spin("Pruning tokens with expired expires_at timestamps", async || {
-            PersonalAccessToken::query()
-                .filter(PersonalAccessToken::expires_at.lt(now.minus(hours.hours())))
-                .delete()
-                .await
+            let mut pruned = 0;
+            for table in &tables {
+                pruned += laravel::db::table(*table)
+                    .filter(col("expires_at").lt(now.minus(hours.hours())))
+                    .delete()
+                    .await?;
+            }
+            Ok::<_, laravel::Error>(pruned)
         })
         .await?;
 
@@ -34,10 +58,14 @@ pub async fn prune_expired(
             .spin(
                 "Pruning tokens with expired expiration value based on configuration file",
                 async || {
-                    PersonalAccessToken::query()
-                        .filter(PersonalAccessToken::created_at.lt(now.minus(minutes.minutes())))
-                        .delete()
-                        .await
+                    let mut pruned = 0;
+                    for table in &tables {
+                        pruned += laravel::db::table(*table)
+                            .filter(col("created_at").lt(now.minus(minutes.minutes())))
+                            .delete()
+                            .await?;
+                    }
+                    Ok::<_, laravel::Error>(pruned)
                 },
             )
             .await?;

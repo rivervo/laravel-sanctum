@@ -4,12 +4,15 @@ use laravel::model::{Model, model};
 use laravel::time::Timestamp;
 use serde::Serializer;
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 
 use crate::abilities::HasAbilities;
+use crate::token_model::{self, AccessTokenModel};
 
 /// A row of the `personal_access_tokens` table: an API token issued to a tokenable model, such as
-/// the application's `User`.
+/// the application's `User`, with integer keys, as Sanctum creates the table.
+///
+/// An application whose keys are UUIDs or ULIDs, or that adds columns, declares its own model and
+/// implements [`AccessTokenModel`] for it.
 ///
 /// The `token` column holds the SHA-256 hash of the token, never the plain-text token, and the
 /// model leaves it out when serialized, as `$hidden` does in Sanctum.
@@ -41,22 +44,7 @@ impl PersonalAccessToken {
     ///
     /// Fails when the database query fails.
     pub async fn find_token(token: &str) -> laravel::Result<Option<Self>> {
-        let Some((id, token)) = token.split_once('|') else {
-            return Self::query().filter(Self::token.eq(hash(token))).first().await;
-        };
-
-        // An ID that isn't a number can't match a row...
-        let Ok(id) = id.parse::<i64>() else {
-            return Ok(None);
-        };
-
-        let Some(instance) = Self::query().filter(Self::id.eq(id)).first().await? else {
-            return Ok(None);
-        };
-
-        let matches: bool = instance.token.as_bytes().ct_eq(hash(token).as_bytes()).into();
-
-        Ok(matches.then_some(instance))
+        token_model::find_token(token).await
     }
 
     /// The token's abilities, decoded from the `abilities` column. A missing or invalid column
@@ -112,22 +100,46 @@ impl PersonalAccessToken {
     ///
     /// Fails when the database query fails.
     pub async fn tokenable<U: Model<Key = i64>>(&self) -> laravel::Result<Option<U>> {
-        if self.tokenable_type != U::META.morph {
-            return Ok(None);
-        }
+        token_model::tokenable(self).await
+    }
+}
 
-        laravel::model::__query::<U>().find(self.tokenable_id).await
+impl AccessTokenModel for PersonalAccessToken {
+    type TokenableKey = i64;
+
+    fn tokenable_type(&self) -> &str {
+        &self.tokenable_type
+    }
+
+    fn tokenable_id(&self) -> &i64 {
+        &self.tokenable_id
+    }
+
+    fn token_hash(&self) -> &str {
+        &self.token
+    }
+
+    fn abilities_column(&self) -> Option<&str> {
+        self.abilities.as_deref()
+    }
+
+    fn expires_at(&self) -> Option<Timestamp> {
+        self.expires_at
+    }
+
+    fn created_at(&self) -> Option<Timestamp> {
+        self.created_at
+    }
+
+    fn set_last_used_at(&mut self, at: Timestamp) {
+        self.last_used_at = Some(at);
     }
 }
 
 impl HasAbilities for PersonalAccessToken {
     /// Whether the token has the ability, or the `*` ability.
     fn can(&self, ability: &str) -> bool {
-        let abilities = self.ability_list();
-
-        abilities
-            .iter()
-            .any(|candidate| candidate == "*" || candidate == ability)
+        self.allows(ability)
     }
 }
 

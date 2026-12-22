@@ -14,8 +14,9 @@ pub mod http;
 mod personal_access_token;
 mod provider;
 mod sanctum;
+mod token_model;
 
-pub use abilities::{AccessToken, HasAbilities, TransientToken};
+pub use abilities::{AccessToken, ActingToken, HasAbilities, TransientToken};
 pub use config::SanctumConfig;
 pub use console::{prune_expired, publish};
 pub use errors::{MissingAbility, MissingScope, Unauthenticated};
@@ -27,3 +28,4 @@ pub use http::{
 pub use personal_access_token::PersonalAccessToken;
 pub use provider::SanctumServiceProvider;
 pub use sanctum::Sanctum;
+pub use token_model::{AccessTokenModel, TokenKey};

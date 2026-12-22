@@ -2,7 +2,9 @@
 
 use laravel::http::{Middleware, Next, Request, Response};
 
-use crate::abilities::{AccessToken, HasAbilities};
+use std::sync::Arc;
+
+use crate::abilities::ErasedToken;
 use crate::errors::{MissingAbility, MissingScope, Unauthenticated};
 use crate::has_api_tokens::current_token;
 use crate::sanctum::ActingAs;
@@ -40,7 +42,7 @@ impl Middleware for CheckAbilities {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let token = token(&request).await?;
 
-        if let Some(missing) = self.abilities.iter().find(|ability| token.cant(ability)) {
+        if let Some(missing) = self.abilities.iter().find(|ability| !token.allows_ability(ability)) {
             return Err(laravel::Error::new(403, MissingAbility::new([missing.as_str()])));
         }
 
@@ -78,7 +80,7 @@ impl Middleware for CheckForAnyAbility {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let token = token(&request).await?;
 
-        if self.abilities.iter().any(|ability| token.can(ability)) {
+        if self.abilities.iter().any(|ability| token.allows_ability(ability)) {
             return Ok(next.run(request).await);
         }
 
@@ -109,7 +111,7 @@ impl Middleware for CheckScopes {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let token = token(&request).await?;
 
-        if let Some(missing) = self.scopes.iter().find(|scope| token.cant(scope)) {
+        if let Some(missing) = self.scopes.iter().find(|scope| !token.allows_ability(scope)) {
             return Err(laravel::Error::new(403, MissingScope::new([missing.as_str()])));
         }
 
@@ -141,7 +143,7 @@ impl Middleware for CheckForAnyScope {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let token = token(&request).await?;
 
-        if self.scopes.iter().any(|scope| token.can(scope)) {
+        if self.scopes.iter().any(|scope| token.allows_ability(scope)) {
             return Ok(next.run(request).await);
         }
 
@@ -151,7 +153,7 @@ impl Middleware for CheckForAnyScope {
 
 /// The request's access token. A guest gets Laravel's unauthenticated error, and a user without
 /// a token gets [`Unauthenticated`].
-async fn token(request: &Request) -> laravel::Result<AccessToken> {
+async fn token(request: &Request) -> laravel::Result<Arc<dyn ErasedToken>> {
     if let Some(token) = current_token() {
         return Ok(token);
     }

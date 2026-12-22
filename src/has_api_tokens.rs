@@ -10,29 +10,35 @@ use laravel::model::Model;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::abilities::{AccessToken, HasAbilities};
+use crate::abilities::{AccessToken, ErasedToken, HasAbilities};
 use crate::config;
 use crate::personal_access_token::{PersonalAccessToken, encode_abilities, hash};
+use crate::token_model::{self, AccessTokenModel, TokenKey, key_of};
 
 /// A model that can issue API tokens and be authenticated by them, such as the application's
 /// `User`: the `HasApiTokens` trait of Sanctum.
 ///
-/// Implement it for a model with an integer key:
+/// Implement it naming the model of its tokens: Sanctum's [`PersonalAccessToken`] for a model
+/// with an integer key, or the application's own [`AccessTokenModel`], whose tokenable key has
+/// the model's key type, as `Sanctum::usePersonalAccessTokenModel` registers it in PHP:
 ///
 /// ```ignore
-/// use laravel_sanctum::HasApiTokens;
+/// use laravel_sanctum::{HasApiTokens, PersonalAccessToken};
 ///
-/// impl HasApiTokens for User {}
+/// impl HasApiTokens for User {
+///     type Token = PersonalAccessToken;
+/// }
 /// ```
 ///
 /// Sanctum stores the model's morph name (such as `user`) and key in the `tokenable_type` and
-/// `tokenable_id` columns of `personal_access_tokens`.
-pub trait HasApiTokens: Model<Key = i64> {
+/// `tokenable_id` columns of the token model's table.
+pub trait HasApiTokens: Model<Key: TokenKey> {
+    /// The model of this model's personal access tokens.
+    type Token: AccessTokenModel<TokenableKey = Self::Key>;
+
     /// The query of the access tokens that belong to the model.
-    fn tokens(&self) -> Builder<PersonalAccessToken> {
-        PersonalAccessToken::query().filter(
-            PersonalAccessToken::tokenable_type.eq(Self::META.morph) & PersonalAccessToken::tokenable_id.eq(key(self)),
-        )
+    fn tokens(&self) -> Builder<Self::Token> {
+        token_model::tokens_of::<Self::Token>(Self::META.morph, key_of(self))
     }
 
     /// Whether the current access token has the given ability.
@@ -78,23 +84,33 @@ pub trait HasApiTokens: Model<Key = i64> {
     }
 
     /// The access token the current request was authenticated with, if it belongs to this model.
-    fn current_access_token(&self) -> Option<AccessToken> {
+    fn current_access_token(&self) -> Option<AccessToken<Self::Token>> {
         let slot = slot()?;
         let current = slot.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
 
-        (current.tokenable_type == Self::META.morph && current.tokenable_id == key(self)).then_some(current.token)
+        if current.tokenable_type != Self::META.morph || current.tokenable_id != key_of(self).to_string() {
+            return None;
+        }
+
+        let token = current.token.as_any();
+        token.downcast_ref::<AccessToken<Self::Token>>().cloned().or_else(|| {
+            token
+                .downcast_ref::<crate::ActingToken>()
+                .cloned()
+                .map(AccessToken::Acting)
+        })
     }
 
     /// Sets the access token the current request was authenticated with, for this model. The
     /// token lasts as long as the request (or command, or job) does.
     ///
     /// Outside the application, there's nothing to hold the token, so this does nothing.
-    fn with_access_token(&self, token: impl Into<AccessToken>) -> &Self {
+    fn with_access_token(&self, token: impl Into<AccessToken<Self::Token>>) -> &Self {
         if let Some(slot) = slot() {
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Current {
                 tokenable_type: Self::META.morph,
-                tokenable_id: key(self),
-                token: token.into(),
+                tokenable_id: key_of(self).to_string(),
+                token: Arc::new(token.into()),
             });
         }
 
@@ -102,13 +118,8 @@ pub trait HasApiTokens: Model<Key = i64> {
     }
 }
 
-/// The key of `model`.
-pub(crate) fn key<M: Model<Key = i64>>(model: &M) -> i64 {
-    *M::META.key.get(model)
-}
-
 /// The current access token, whichever model it belongs to.
-pub(crate) fn current_token() -> Option<AccessToken> {
+pub(crate) fn current_token() -> Option<Arc<dyn ErasedToken>> {
     let slot = slot()?;
     let current = slot.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
 
@@ -155,8 +166,8 @@ impl<M: HasApiTokens> PendingToken<'_, M> {
     ///     .await?;
     /// ```
     ///
-    /// Read and update those columns with a model of the application's over the same table, through
-    /// [`PersonalAccessToken::find_as`].
+    /// Read and update those columns through the application's own token model, or, with
+    /// Sanctum's model, through [`PersonalAccessToken::find_as`].
     pub fn attributes(mut self, attributes: Values) -> Self {
         self.attributes = Some(attributes);
         self
@@ -164,28 +175,18 @@ impl<M: HasApiTokens> PendingToken<'_, M> {
 }
 
 impl<'a, M: HasApiTokens> IntoFuture for PendingToken<'a, M> {
-    type Output = laravel::Result<NewAccessToken>;
+    type Output = laravel::Result<NewAccessToken<M::Token>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
 
     fn into_future(mut self) -> Self::IntoFuture {
         Box::pin(async move {
             let plain_text_token = self.model.generate_token_string();
 
-            let token = match self.attributes.take() {
-                None => {
-                    PersonalAccessToken::create()
-                        .tokenable_type(M::META.morph)
-                        .tokenable_id(key(self.model))
-                        .name(self.name)
-                        .token(hash(&plain_text_token))
-                        .abilities(Some(encode_abilities(&self.abilities)))
-                        .expires_at(self.expires_at)
-                        .await?
-                }
-                Some(attributes) => insert_with_attributes(&self, attributes, hash(&plain_text_token)).await?,
-            };
+            let token_hash = hash(&plain_text_token);
+            let attributes = self.attributes.take().unwrap_or_default();
+            let token = insert_token(&self, attributes, &token_hash).await?;
 
-            let plain_text_token = format!("{}|{plain_text_token}", token.id);
+            let plain_text_token = format!("{}|{plain_text_token}", key_of(&token));
 
             Ok(NewAccessToken {
                 access_token: token,
@@ -195,46 +196,39 @@ impl<'a, M: HasApiTokens> IntoFuture for PendingToken<'a, M> {
     }
 }
 
-/// Inserts a token with the application's extra columns, which the model's create builder doesn't
-/// know, and loads it.
-async fn insert_with_attributes<M: HasApiTokens>(
+/// Inserts a token with the application's extra columns, which Sanctum's own columns override,
+/// and loads it.
+async fn insert_token<M: HasApiTokens>(
     pending: &PendingToken<'_, M>,
     attributes: Values,
-    token: String,
-) -> laravel::Result<PersonalAccessToken> {
+    token_hash: &str,
+) -> laravel::Result<M::Token> {
     let now = laravel::now().timestamp();
     let values = attributes
         .set("tokenable_type", M::META.morph)
-        .set("tokenable_id", key(pending.model))
+        .set("tokenable_id", key_of(pending.model))
         .set("name", pending.name.as_str())
-        .set("token", token)
+        .set("token", token_hash)
         .set("abilities", encode_abilities(&pending.abilities))
         .set("expires_at", pending.expires_at)
         .set("created_at", now)
         .set("updated_at", now);
 
-    let id = laravel::db::table(PersonalAccessToken::META.table)
-        .insert_get_id(values, "id")
-        .await?;
-
-    PersonalAccessToken::query()
-        .find(id)
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, format!("the new personal access token {id} wasn't found")))
+    token_model::insert::<M::Token>(values, token_hash).await
 }
 
 /// A newly created token, with the plain-text token to give the client. The plain-text token is
 /// only available now: the database holds its hash.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NewAccessToken {
+pub struct NewAccessToken<T = PersonalAccessToken> {
     /// The stored token.
-    pub access_token: PersonalAccessToken,
+    pub access_token: T,
     /// The plain-text token, as `{id}|{token}`.
     pub plain_text_token: String,
 }
 
-impl NewAccessToken {
+impl<T: Serialize> NewAccessToken<T> {
     /// The token as JSON: `{"accessToken": .., "plainTextToken": ".."}`.
     ///
     /// # Errors
@@ -246,11 +240,11 @@ impl NewAccessToken {
 }
 
 /// The current access token, with the model it belongs to.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Current {
     tokenable_type: &'static str,
-    tokenable_id: i64,
-    token: AccessToken,
+    tokenable_id: String,
+    token: Arc<dyn ErasedToken>,
 }
 
 /// The current context's access token, which lives as long as the request, command, or job.

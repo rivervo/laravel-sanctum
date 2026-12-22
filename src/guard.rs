@@ -1,5 +1,7 @@
 //! The `sanctum` guard.
 
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -13,21 +15,30 @@ use crate::abilities::TransientToken;
 use crate::config::{self, SanctumConfig};
 use crate::events::TokenAuthenticated;
 use crate::has_api_tokens::HasApiTokens;
-use crate::personal_access_token::PersonalAccessToken;
 use crate::sanctum::ActingAs;
+use crate::token_model::{self, AccessTokenModel};
 
 /// Reads the access token from a request instead of its `Authorization: Bearer` header.
 pub(crate) type RetrieveToken = Arc<dyn Fn(&Request) -> Option<String> + Send + Sync>;
 
-/// Decides whether an access token is valid, given whether Sanctum found it valid.
-pub(crate) type AuthenticateToken = Arc<dyn Fn(&PersonalAccessToken, bool) -> bool + Send + Sync>;
+/// Decides whether an access token of the tokenable model `U` is valid, given the token, the
+/// model it belongs to (when it still exists), and whether Sanctum found it valid.
+pub(crate) type AuthenticateToken<U> = Arc<dyn Fn(&<U as HasApiTokens>::Token, Option<&U>, bool) -> bool + Send + Sync>;
 
 /// The callbacks that `Sanctum::getAccessTokenFromRequestUsing` and
 /// `Sanctum::authenticateAccessTokensUsing` set in Sanctum, which the service provider registers.
+/// The authentication callbacks are kept per tokenable model, each an [`AuthenticateToken`].
 #[derive(Clone, Default)]
 pub(crate) struct Callbacks {
     pub(crate) retrieve: Option<RetrieveToken>,
-    pub(crate) authenticate: Option<AuthenticateToken>,
+    pub(crate) authenticate: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+}
+
+impl Callbacks {
+    /// The authentication callback for tokens of the tokenable model `U`, if one is set.
+    fn authenticate<U: HasApiTokens>(&self) -> Option<&AuthenticateToken<U>> {
+        self.authenticate.get(&TypeId::of::<U>())?.downcast_ref()
+    }
 }
 
 /// The `sanctum` guard, for the tokenable model `U`: Sanctum's `Guard`, which Laravel runs as a
@@ -99,23 +110,24 @@ pub(crate) fn check_guard(guard: &str) -> laravel::Result<()> {
 }
 
 /// The token in the request: from the retrieval callback if there is one, or else from the
-/// `Authorization: Bearer` header when it has a valid format.
-fn token_from_request(request: &Request, callbacks: &Callbacks) -> Option<String> {
+/// `Authorization: Bearer` header when it has a valid format for the token model `T`.
+fn token_from_request<T: AccessTokenModel>(request: &Request, callbacks: &Callbacks) -> Option<String> {
     if let Some(retrieve) = &callbacks.retrieve {
         return retrieve(request).filter(|token| !token.is_empty());
     }
 
     request
         .bearer_token()
-        .filter(|token| is_valid_bearer_token(token))
+        .filter(|token| is_valid_bearer_token::<T>(token))
         .map(str::to_owned)
 }
 
-/// Whether a bearer token has a valid format. The token model's key is an integer, so a token
-/// with an ID must have a numeric one and a non-empty token after it.
-pub(crate) fn is_valid_bearer_token(token: &str) -> bool {
+/// Whether a bearer token has a valid format: a token with an ID must have a key of the token
+/// model `T` (digits for an integer key, a UUID for a UUID key) and a non-empty token after it,
+/// as Sanctum checks the model's `$keyType`.
+pub(crate) fn is_valid_bearer_token<T: AccessTokenModel>(token: &str) -> bool {
     if let Some((id, token)) = token.split_once('|') {
-        return !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) && !token.is_empty();
+        return token_model::is_key_of::<T>(id) && !token.is_empty();
     }
 
     !token.is_empty()
@@ -124,15 +136,15 @@ pub(crate) fn is_valid_bearer_token(token: &str) -> bool {
 /// Whether the token is still valid: within the configured expiration, before its `expires_at`,
 /// and belonging to a tokenable model of the guard's type. The authentication callback has the
 /// last word.
-fn is_valid_access_token(
-    token: &PersonalAccessToken,
-    has_tokenable: bool,
+fn is_valid_access_token<U: HasApiTokens>(
+    token: &U::Token,
+    tokenable: Option<&U>,
     config: &SanctumConfig,
     callbacks: &Callbacks,
 ) -> bool {
     let within_expiration = match config.expiration.filter(|minutes| *minutes > 0) {
         None => true,
-        Some(minutes) => token.created_at.is_some_and(|created_at| {
+        Some(minutes) => token.created_at().is_some_and(|created_at| {
             let cutoff = laravel::now()
                 .timestamp()
                 .minus(i64::try_from(minutes).unwrap_or(i64::MAX).minutes());
@@ -142,10 +154,10 @@ fn is_valid_access_token(
     };
 
     let is_valid =
-        within_expiration && token.expires_at.is_none_or(|expires_at| !expires_at.is_past()) && has_tokenable;
+        within_expiration && token.expires_at().is_none_or(|expires_at| !expires_at.is_past()) && tokenable.is_some();
 
-    match &callbacks.authenticate {
-        Some(authenticate) => authenticate(token, is_valid),
+    match callbacks.authenticate::<U>() {
+        Some(authenticate) => authenticate(token, tokenable, is_valid),
         None => is_valid,
     }
 }
@@ -196,17 +208,17 @@ pub async fn user<U: HasApiTokens + Authenticatable>(request: &Request) -> larav
 
     let callbacks = laravel::resolve::<Callbacks>().await?;
 
-    let Some(token) = token_from_request(request, &callbacks) else {
+    let Some(token) = token_from_request::<U::Token>(request, &callbacks) else {
         return Ok(None);
     };
 
-    let Some(mut access_token) = PersonalAccessToken::find_token(&token).await? else {
+    let Some(mut access_token) = token_model::find_token::<U::Token>(&token).await? else {
         return Ok(None);
     };
 
-    let tokenable = access_token.tokenable::<U>().await?;
+    let tokenable = token_model::tokenable::<U::Token, U>(&access_token).await?;
 
-    if !is_valid_access_token(&access_token, tokenable.is_some(), &config, &callbacks) {
+    if !is_valid_access_token(&access_token, tokenable.as_ref(), &config, &callbacks) {
         return Ok(None);
     }
     let Some(tokenable) = tokenable else {
@@ -220,10 +232,7 @@ pub async fn user<U: HasApiTokens + Authenticatable>(request: &Request) -> larav
     .await?;
 
     if config.last_used_at {
-        access_token
-            .update()
-            .last_used_at(Some(laravel::now().timestamp()))
-            .await?;
+        token_model::touch_last_used(&mut access_token).await?;
     }
 
     tokenable.with_access_token(access_token);

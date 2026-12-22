@@ -6,10 +6,11 @@ use laravel::hash::PasswordHash;
 use laravel::http::Request;
 use laravel::model::{self, create, model};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel_sanctum::{
-    CheckAbilities, CheckForAnyAbility, CheckForAnyScope, CheckScopes, EnsureFrontendRequestsAreStateful, HasApiTokens,
-    PersonalAccessToken, SanctumServiceProvider, authenticate,
+    AccessTokenModel, CheckAbilities, CheckForAnyAbility, CheckForAnyScope, CheckScopes,
+    EnsureFrontendRequestsAreStateful, HasApiTokens, PersonalAccessToken, SanctumServiceProvider, authenticate,
 };
 use serde_json::json;
 
@@ -29,7 +30,9 @@ pub struct User {
     pub updated_at: Option<Timestamp>,
 }
 
-impl HasApiTokens for User {}
+impl HasApiTokens for User {
+    type Token = PersonalAccessToken;
+}
 
 #[model]
 pub struct Team {
@@ -55,7 +58,9 @@ impl Authenticatable for Team {
     }
 }
 
-impl HasApiTokens for Team {}
+impl HasApiTokens for Team {
+    type Token = PersonalAccessToken;
+}
 
 /// The application's view of `personal_access_tokens`, with the columns it adds to Sanctum's, as a
 /// custom token model (`Sanctum::usePersonalAccessTokenModel`) has them in Laravel.
@@ -67,6 +72,98 @@ pub struct DeviceToken {
     pub platform: String,
     pub created_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
+}
+
+/// A tokenable model with UUID keys, whose tokens live in the application's own `member_tokens`
+/// table with UUID keys and an extra column, as a custom token model has them in Laravel.
+#[model]
+pub struct Member {
+    pub id: Uuid,
+    pub email: String,
+    pub status: String,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+impl Authenticatable for Member {
+    type Id = Uuid;
+
+    fn auth_id(&self) -> Uuid {
+        self.id
+    }
+
+    fn auth_password(&self) -> Option<&PasswordHash> {
+        None
+    }
+
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl HasApiTokens for Member {
+    type Token = MemberToken;
+}
+
+#[model]
+pub struct MemberToken {
+    pub id: Uuid,
+    pub tokenable_type: String,
+    pub tokenable_id: Uuid,
+    pub name: String,
+    #[serde(skip_serializing)]
+    pub token: String,
+    pub abilities: Option<String>,
+    pub device: Option<String>,
+    pub last_used_at: Option<Timestamp>,
+    pub expires_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+impl AccessTokenModel for MemberToken {
+    type TokenableKey = Uuid;
+
+    fn tokenable_type(&self) -> &str {
+        &self.tokenable_type
+    }
+
+    fn tokenable_id(&self) -> &Uuid {
+        &self.tokenable_id
+    }
+
+    fn token_hash(&self) -> &str {
+        &self.token
+    }
+
+    fn abilities_column(&self) -> Option<&str> {
+        self.abilities.as_deref()
+    }
+
+    fn expires_at(&self) -> Option<Timestamp> {
+        self.expires_at
+    }
+
+    fn created_at(&self) -> Option<Timestamp> {
+        self.created_at
+    }
+
+    fn set_last_used_at(&mut self, at: Timestamp) {
+        self.last_used_at = Some(at);
+    }
+}
+
+/// The authenticated member, with its current token's row.
+pub async fn member(request: Request) -> laravel::Result<Json<serde_json::Value>> {
+    let member: Member = request.user().await?.expect("an authenticated member");
+    let token = member.current_access_token().and_then(|token| token.into_personal());
+
+    Ok(Json(json!({
+        "id": member.id,
+        "token_id": token.as_ref().map(|token| token.id),
+        "device": token.and_then(|token| token.device),
+        "can_foo": member.token_can("foo"),
+    })))
 }
 
 /// `GET /api/user` and friends: the authenticated user's email, like the PHP tests' routes.
@@ -125,6 +222,7 @@ pub fn provider() -> SanctumServiceProvider {
     SanctumServiceProvider::new()
         .guard::<User>()
         .guard::<Team>()
+        .guard::<Member>()
         .stateful_api()
 }
 
@@ -158,6 +256,8 @@ pub fn configure_with(provider: SanctumServiceProvider) -> ApplicationBuilder {
                         Ok(team.name)
                     })
                     .middleware(authenticate::<Team>());
+
+                route.get("/member", member).middleware(authenticate::<Member>());
 
                 route
                     .prefix("/abilities")
@@ -247,6 +347,14 @@ pub async fn create_user(email: &str) -> laravel::Result<User> {
 
 pub async fn create_team(name: &str) -> laravel::Result<Team> {
     create!(Team { name: name }).await
+}
+
+pub async fn create_member(status: &str) -> laravel::Result<Member> {
+    create!(Member {
+        email: "member@laravel.com",
+        status: status,
+    })
+    .await
 }
 
 /// A token for `user` whose plain-text token is `test`, as Sanctum's test factory creates one.
