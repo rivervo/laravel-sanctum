@@ -508,7 +508,7 @@ Run this crate's own tests with `cargo test` (SQLite, in memory).
 - **`Sanctum::authenticateAccessTokensUsing`** is registered per tokenable model and also receives the model the token belongs to.
 - **`last_used_at`** updates don't preserve the connection's "modified records" state, which Laravel Rust doesn't have.
 - **`sanctum:prune-expired`** shows a spinner per step instead of Laravel's task lines; its messages are the same.
-- **CSRF token mismatches** on stateful requests are `403` with `X-CSRF-Error: token-mismatch`, as everywhere in Laravel Rust 0.3, instead of `419`.
+- **CSRF token mismatches** on stateful requests are `403` with `X-CSRF-Error: token-mismatch`, as everywhere in Laravel Rust (since 0.3), instead of `419`.
 - **Bearer tokens** come from the framework's `bearer_token()`, which also accepts a lowercase `bearer` scheme.
 
 ## License
