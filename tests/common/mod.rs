@@ -162,7 +162,7 @@ pub async fn member(request: Request) -> laravel::Result<Json<serde_json::Value>
         "id": member.id,
         "token_id": token.as_ref().map(|token| token.id),
         "device": token.and_then(|token| token.device),
-        "can_foo": member.token_can("foo"),
+        "can_foo": HasApiTokens::token_can(&member, "foo"),
     })))
 }
 
@@ -198,8 +198,8 @@ pub async fn optional_user(request: Request) -> laravel::Result<Json<serde_json:
 
     Ok(Json(json!({
         "email": user.as_ref().map(|user| user.email.clone()),
-        "can_foo": user.as_ref().is_some_and(|user| user.token_can("foo")),
-        "can_bar": user.as_ref().is_some_and(|user| user.token_can("bar")),
+        "can_foo": user.as_ref().is_some_and(|user| HasApiTokens::token_can(user, "foo")),
+        "can_bar": user.as_ref().is_some_and(|user| HasApiTokens::token_can(user, "bar")),
     })))
 }
 

@@ -6,12 +6,12 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use laravel::auth::{Authenticatable, Authenticate, AuthenticateVia, RequestGuard};
+use laravel::auth::{Authenticatable, Authenticate, AuthenticateVia, RequestGuard, Scopes};
 use laravel::http::Request;
 use laravel::session::Session;
 use laravel::time::{Dates, ToSpan};
 
-use crate::abilities::TransientToken;
+use crate::abilities::{AccessToken, TransientToken};
 use crate::config::{self, SanctumConfig};
 use crate::events::TokenAuthenticated;
 use crate::has_api_tokens::HasApiTokens;
@@ -90,7 +90,24 @@ impl<U: HasApiTokens + Authenticatable> RequestGuard for Guard<U> {
     type User = U;
 
     async fn user(&self, request: &mut Request) -> laravel::Result<Option<U>> {
-        user(request).await
+        let user = user::<U>(request).await?;
+
+        // Laravel's own scope checks, such as the `token_can` that `#[derive(Authenticatable)]`
+        // adds to a user type, read the request's `Scopes` and allow everything without them...
+        if let Some(token) = user.as_ref().and_then(HasApiTokens::current_access_token) {
+            request.extensions_mut().insert(scopes(token));
+        }
+
+        Ok(user)
+    }
+}
+
+/// The token's abilities, as Laravel's scopes.
+fn scopes<T: AccessTokenModel>(token: AccessToken<T>) -> Scopes {
+    match token {
+        AccessToken::Personal(token) => token.ability_list().into_iter().collect(),
+        AccessToken::Transient(_) => Scopes::All,
+        AccessToken::Acting(token) => token.abilities.into_iter().collect(),
     }
 }
 

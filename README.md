@@ -156,13 +156,15 @@ Sanctum allows you to assign "abilities" to tokens. Abilities serve a similar pu
 let token = user.create_token("token-name").abilities(["server:update"]).await?;
 ```
 
-When handling a request authenticated by Sanctum, check the token's abilities with `token_can` or `token_cant`:
+When handling a request authenticated by Sanctum, check the token's abilities with `HasApiTokens::token_can` or `token_cant`:
 
 ```rust
-if user.token_can("server:update") {
+if HasApiTokens::token_can(&user, "server:update") {
     // ...
 }
 ```
+
+Laravel Rust's `Authenticatable` has a `token_can` method too, hence the full path above. On a type that implements `Authenticatable` by hand, `user.token_can(..)` doesn't compile. On a type that derives it, `user.token_can(..)` is Laravel's method: it checks the token's abilities for a user from `request.user()` (or `Authenticated<User>`) on a route behind `authenticate`, but **allows every ability** elsewhere, such as on a user from `laravel_sanctum::user` or in a test. It also ignores a custom token model's `allows`. `token_cant` is Sanctum's alone.
 
 #### Token ability middleware
 

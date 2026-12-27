@@ -65,11 +65,11 @@ async fn new_tokens_serialize_like_sanctum(_app: Application) -> laravel::Result
 async fn can_check_token_abilities(_app: Application) -> laravel::Result<()> {
     let user = create_user("taylor@laravel.com").await?;
 
-    assert!(!user.token_can("foo"));
+    assert!(!HasApiTokens::token_can(&user, "foo"));
 
     user.with_access_token(TransientToken);
 
-    assert!(user.token_can("foo"));
+    assert!(HasApiTokens::token_can(&user, "foo"));
     assert!(user.current_access_token().unwrap().is_transient());
 
     Ok(())

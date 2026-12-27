@@ -43,7 +43,7 @@ async fn acting_as_when_the_route_is_protected_using_abilities(app: Application)
     app.get("/api/abilities/baz").await.assert_ok().assert_see("bar");
 
     // `acting_as` also gives the test's own copy of the user the token...
-    assert!(user.token_can("baz"));
+    assert!(HasApiTokens::token_can(&user, "baz"));
     assert!(user.token_cant("foo"));
 
     Sanctum::acting_as(&user, ["foo"]).await?;
@@ -74,6 +74,22 @@ async fn requests_pass_when_the_token_has_every_ability(app: Application) -> lar
         .await
         .assert_ok()
         .assert_see("bar");
+
+    Ok(())
+}
+
+#[laravel::test(app = common::create)]
+async fn the_derived_token_can_sees_the_tokens_abilities(app: Application) -> laravel::Result<()> {
+    let user = create_user("taylor@laravel.com").await?;
+    let token = user.create_token("Test").abilities(["foo"]).await?;
+
+    // The route calls `user.token_can(..)`, which is Laravel's method on a derived user...
+    app.get("/api/token")
+        .token(&token.plain_text_token)
+        .await
+        .assert_ok()
+        .assert_json_path("can_foo", true)
+        .assert_json_path("can_baz", false);
 
     Ok(())
 }
