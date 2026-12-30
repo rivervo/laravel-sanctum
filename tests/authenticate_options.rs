@@ -23,8 +23,8 @@ async fn whoami(auth: Auth<common::User>, request: Request) -> laravel::Result<J
         "auth_email": from_auth.as_ref().map(|user| user.email.clone()),
         "token_id": token.as_ref().and_then(|token| token.personal().map(|token| token.id)),
         "transient": token.as_ref().is_some_and(|token| token.is_transient()),
-        "can_foo": user.as_ref().is_some_and(|user| user.token_can("foo")),
-        "can_bar": user.as_ref().is_some_and(|user| user.token_can("bar")),
+        "can_foo": user.as_ref().is_some_and(|user| HasApiTokens::token_can(user, "foo")),
+        "can_bar": user.as_ref().is_some_and(|user| HasApiTokens::token_can(user, "bar")),
     })))
 }
 

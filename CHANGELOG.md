@@ -2,6 +2,12 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Requires laravel-rust 0.7 (`laravel-rust = "0.7"`). Applications on laravel-rust 0.5 keep using 0.6.x. Applications follow the laravel-rust [upgrade guide](https://github.com/laravel/rust-framework/blob/v0.7.0/docs/upgrade.md), through 0.6.
+- **Check your `token_can` calls.** laravel-rust 0.6 added its own `token_can` to `Authenticatable`, and `#[derive(Authenticatable)]` adds it to the user type. On a derived user, `user.token_can(..)` now calls Laravel's method, which still compiles. It checks the token's abilities for a user from `request.user()` (or `Authenticated<User>`) on a route behind `laravel_sanctum::authenticate`, but **allows every ability** elsewhere: on a user from `laravel_sanctum::user`, on a user you gave a token with `with_access_token`, and in tests, jobs and commands. It also ignores an `AccessTokenModel` that overrides `allows`. Call `HasApiTokens::token_can(&user, ..)` in those places. On a type that implements `Authenticatable` by hand, `user.token_can(..)` no longer compiles; write the same. `token_cant` is unchanged.
+- The `sanctum` guard gives Laravel the token's abilities as the request's `Scopes`, so Laravel's scope checks, such as `RequireScopes`, see them.
+
 ## 0.6.0 — 2026-12-24
 
 - Requires laravel-rust 0.5 (`laravel-rust = "0.5"`). The crate uses none of the APIs 0.5 changed, so its code doesn't change. Thanks @tpharaoh, #7. Applications on laravel-rust 0.4 keep using 0.5.x. Applications follow the [laravel-rust upgrade guide](https://github.com/laravel/rust-framework/blob/v0.5.0/docs/upgrade.md).

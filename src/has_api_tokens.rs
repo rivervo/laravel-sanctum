@@ -42,6 +42,12 @@ pub trait HasApiTokens: Model<Key: TokenKey> {
     }
 
     /// Whether the current access token has the given ability.
+    ///
+    /// Call it as `HasApiTokens::token_can(&user, ability)`. Laravel Rust's `Authenticatable`
+    /// has a `token_can` too, so `user.token_can(..)` is ambiguous for a type that implements
+    /// `Authenticatable` by hand, and is Laravel's method for one that derives it. The two agree
+    /// on a user from `request.user()` behind [`authenticate`](crate::authenticate), but
+    /// elsewhere Laravel's allows every ability.
     fn token_can(&self, ability: &str) -> bool {
         self.current_access_token().is_some_and(|token| token.can(ability))
     }
